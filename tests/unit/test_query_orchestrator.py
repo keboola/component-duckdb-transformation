@@ -581,3 +581,24 @@ def test_session_state_round_trips_complex_types():
     orchestrator.execute()
     actual = {name: (v, t) for name, v, t in connection.execute("SELECT name, v, t FROM out").fetchall()}
     assert actual == expected
+
+
+def test_output_table_stays_exportable_after_set_schema():
+    blocks = [
+        Block(
+            name="B",
+            codes=[
+                Code(
+                    name="code",
+                    script=[
+                        "CREATE SCHEMA staging",
+                        "SET schema = 'staging'",
+                        "CREATE TABLE out AS SELECT 1 AS id",
+                    ],
+                )
+            ],
+        )
+    ]
+    # The component exports output tables from this connection, which never ran the SET.
+    connection = _run(blocks)
+    assert connection.execute("SELECT id FROM out").fetchall() == [(1,)]
