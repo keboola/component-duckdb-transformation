@@ -87,7 +87,7 @@ The component uses a block-based configuration structure:
 - `max_memory_mb`: Memory limit for DuckDB in MB (None for auto-detection)
 - `dtypes_infer`: Enable automatic data type inference for CSV files (default: false)
 - `parquet_inputs_as_views`: Expose Parquet input tables as views over the input files instead of copying them into tables (default: false). This skips the load step, so a job with large Parquet inputs starts its queries sooner. Things to know before you turn it on:
-  - A view is read-only. A script that runs `INSERT`, `UPDATE`, `DELETE` or `ALTER` on an input table, or `CREATE OR REPLACE TABLE` with the name of an input table, fails.
+  - A view is read-only. A script that runs `INSERT`, `UPDATE`, `DELETE`, `ALTER` or `DROP TABLE` (also with `IF EXISTS`) on an input table, or `CREATE OR REPLACE TABLE` with the name of an input table, fails.
   - A view reads the Parquet files again on each query. A script that reads the same large input many times can be slower than with a table.
   - CSV inputs are always views. Empty Parquet inputs (no files) are always tables.
   - If you keep the database file (`.duck.db`) for a later run, the input views in it point to the input files of this run. They work again only when the later run maps the same inputs.

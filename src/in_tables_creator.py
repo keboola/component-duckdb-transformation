@@ -222,7 +222,7 @@ class LocalTableCreator:
         ).fetchone()
         if exists:
             self.logger.info(f"Replacing {other_type.lower()} {table_name} left by an earlier run.")
-            self.connection.execute(f'DROP {other_type} "{self._quote_identifier(table_name)}"')
+            self.connection.execute(f'DROP {other_type} IF EXISTS "{self._quote_identifier(table_name)}"')
 
     def _create_empty_table_from_manifest(
         self, table_name: str, in_table: TableDefinition, to_cast: list[str]
