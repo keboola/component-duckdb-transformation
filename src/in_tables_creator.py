@@ -216,7 +216,7 @@ class LocalTableCreator:
             ("duckdb_tables()", "table_name") if other_type == "TABLE" else ("duckdb_views()", "view_name")
         )
         exists = self.connection.execute(
-            f"SELECT 1 FROM {catalog} WHERE {name_column} = ? "
+            f"SELECT 1 FROM {catalog} WHERE lower({name_column}) = lower(?) "
             f"AND database_name = current_database() AND schema_name = current_schema()",
             [table_name],
         ).fetchone()
@@ -242,6 +242,7 @@ class LocalTableCreator:
             f"Creating an empty table from the manifest columns: {list(columns)}"
         )
         column_clause = ", ".join(f'"{self._quote_identifier(name)}" {dtype}' for name, dtype in columns.items())
+        self._drop_if_other_type(table_name, other_type="VIEW")
         self.connection.execute(f"CREATE OR REPLACE TABLE '{table_name}' ({column_clause})")
         return CreatedTable(name=table_name, is_view=False)
 

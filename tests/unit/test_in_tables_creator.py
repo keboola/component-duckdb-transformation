@@ -404,3 +404,25 @@ class TestParquetInputsAsViews(unittest.TestCase):
         self.assertFalse(result.is_view)
         self.assertEqual(self._object_type(connection, "typed"), "table")
         self.assertEqual(connection.execute("SELECT count(*) FROM typed").fetchone()[0], 3)
+
+    def test_empty_input_replaces_a_view_left_by_an_earlier_run(self):
+        full = self._sliced_parquet_input(self.TYPED_MANIFEST, "typed")
+        connection, _ = self._load(full, "typed", as_views=True)
+
+        empty = self._sliced_parquet_input(self.TYPED_MANIFEST, "typed", rows_count=0)
+        _, result = self._load(empty, "typed", as_views=True, connection=connection)
+
+        self.assertFalse(result.is_view)
+        self.assertEqual(self._object_type(connection, "typed"), "table")
+        self.assertEqual(connection.execute("SELECT count(*) FROM typed").fetchone()[0], 0)
+
+    def test_object_left_by_an_earlier_run_is_found_in_any_case(self):
+        in_table = self._sliced_parquet_input(self.TYPED_MANIFEST, "typed")
+        connection = duckdb.connect()
+        self.addCleanup(connection.close)
+        connection.execute('CREATE TABLE "TYPED" AS SELECT 1 AS id')
+
+        _, result = self._load(in_table, "typed", as_views=True, connection=connection)
+
+        self.assertTrue(result.is_view)
+        self.assertEqual(self._object_type(connection, "typed"), "view")
