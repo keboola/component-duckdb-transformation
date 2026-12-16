@@ -90,6 +90,7 @@ The component uses a block-based configuration structure:
   - A view is read-only. A script that runs `INSERT`, `UPDATE`, `DELETE` or `ALTER` on an input table, or `CREATE OR REPLACE TABLE` with the name of an input table, fails.
   - A view reads the Parquet files again on each query. A script that reads the same large input many times can be slower than with a table.
   - CSV inputs are always views. Empty Parquet inputs (no files) are always tables.
+  - If you keep the database file (`.duck.db`) for a later run, the input views in it point to the input files of this run. They work again only when the later run maps the same inputs.
 - `debug`: Enable debug logging (default: false)
 - `syntax_check_on_startup`: Validate SQL syntax before execution (default: false)
 - `duckdb_version`: DuckDB runtime version. Use `"latest"` (default) to always resolve to the most recent supported version, or pin to a specific one (e.g. `"2.0.0"`, `"1.5.2"`, `"1.4.4"`). See [Supported DuckDB Versions](#supported-duckdb-versions).
