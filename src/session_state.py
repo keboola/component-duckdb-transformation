@@ -2,9 +2,9 @@
 
 import json
 import logging
-import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
 from duckdb import DuckDBPyConnection
 from keboola.component.exceptions import UserException
@@ -50,17 +50,36 @@ def _snapshot_cursor_profiles(cursor: DuckDBPyConnection) -> dict[str, str]:
     return profiles
 
 
+def _resolve_local_profile_path(output_path: str) -> Path | None:
+    """Resolve DuckDB local filesystem paths (`file:` URIs and `~` expansion); return None for remote URIs."""
+    parsed = urlparse(output_path)
+    if parsed.scheme == "file":
+        if parsed.netloc not in ("", "localhost"):
+            return None
+        return Path(unquote(parsed.path)).expanduser()
+    if parsed.scheme and len(parsed.scheme) > 1:
+        # Remote URI (e.g. s3://, https://) — not a local file path.
+        return None
+    return Path(output_path).expanduser()
+
+
 def _restore_profile_output(
     output_path: str,
     fmt: str,
     pre_capture_profiles: dict[str, str],
-    prev_output_path: str | None,
+    prev_resolved_path: Path | None,
     prev_file_bytes: bytes | None,
 ) -> None:
-    if fmt in pre_capture_profiles:
-        Path(output_path).write_text(pre_capture_profiles[fmt], encoding="utf-8")
-    elif prev_file_bytes is not None and output_path == prev_output_path:
-        Path(output_path).write_bytes(prev_file_bytes)
+    resolved_path = _resolve_local_profile_path(output_path)
+    if resolved_path is None:
+        return
+    try:
+        if fmt in pre_capture_profiles:
+            resolved_path.write_text(pre_capture_profiles[fmt], encoding="utf-8")
+        elif prev_file_bytes is not None and resolved_path == prev_resolved_path:
+            resolved_path.write_bytes(prev_file_bytes)
+    except OSError as e:
+        logging.warning(f"Failed to restore DuckDB query profile at '{output_path}': {e}")
 
 
 def _quote_identifier(name: str) -> str:
@@ -114,14 +133,19 @@ class SessionState:
     ) -> "SessionState":
         """Capture the variables of `cursor` and its settings that differ from a fresh cursor of `connection`."""
         pre_capture_profiles = _snapshot_cursor_profiles(cursor)
-        prev_output_path = None
+        prev_resolved_path = None
         prev_file_bytes = None
         if previous_state is not None:
             prev_output_path = previous_state.settings.get("profiling_output") or previous_state.settings.get(
                 "profile_output"
             )
-            if prev_output_path and os.path.isfile(prev_output_path):
-                prev_file_bytes = Path(prev_output_path).read_bytes()
+            if prev_output_path:
+                prev_resolved_path = _resolve_local_profile_path(prev_output_path)
+                if prev_resolved_path is not None and prev_resolved_path.is_file():
+                    try:
+                        prev_file_bytes = prev_resolved_path.read_bytes()
+                    except OSError:
+                        prev_file_bytes = None
 
         current_settings = dict(cursor.execute(SETTINGS_QUERY).fetchall())
         # Disable profiling on this cursor before running the remaining introspection queries
@@ -172,4 +196,4 @@ class SessionState:
             fmt = current_settings.get("enable_profiling")
             output_path = current_settings.get("profiling_output") or current_settings.get("profile_output")
             if fmt and fmt != "no_output" and output_path:
-                _restore_profile_output(output_path, fmt, pre_capture_profiles, prev_output_path, prev_file_bytes)
+                _restore_profile_output(output_path, fmt, pre_capture_profiles, prev_resolved_path, prev_file_bytes)
