@@ -202,8 +202,27 @@ class LocalTableCreator:
     def _create_parquet_relation(self, table_name: str, query: str) -> CreatedTable:
         """Create a view over the Parquet files, or copy them into a table (the default)."""
         object_type = "VIEW" if self.parquet_as_views else "TABLE"
+        self._drop_if_other_type(table_name, other_type="TABLE" if self.parquet_as_views else "VIEW")
         self.connection.execute(f"CREATE OR REPLACE {object_type} '{table_name}' AS {query}")
         return CreatedTable(name=table_name, is_view=self.parquet_as_views)
+
+    def _drop_if_other_type(self, table_name: str, other_type: str) -> None:
+        """Drop an object of the other type with this name, which CREATE OR REPLACE cannot replace.
+
+        A database carried over from an earlier run (in/files/.duck.db) holds the input as a table
+        or as a view, depending on the parquet_inputs_as_views setting of that run.
+        """
+        catalog, name_column = (
+            ("duckdb_tables()", "table_name") if other_type == "TABLE" else ("duckdb_views()", "view_name")
+        )
+        exists = self.connection.execute(
+            f"SELECT 1 FROM {catalog} WHERE {name_column} = ? "
+            f"AND database_name = current_database() AND schema_name = current_schema()",
+            [table_name],
+        ).fetchone()
+        if exists:
+            self.logger.info(f"Replacing {other_type.lower()} {table_name} left by an earlier run.")
+            self.connection.execute(f'DROP {other_type} "{self._quote_identifier(table_name)}"')
 
     def _create_empty_table_from_manifest(
         self, table_name: str, in_table: TableDefinition, to_cast: list[str]

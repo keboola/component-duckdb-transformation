@@ -390,3 +390,17 @@ class TestParquetInputsAsViews(unittest.TestCase):
         thread.start()
         thread.join()
         self.assertEqual(counts, [3])
+
+    def test_switching_the_flag_replaces_an_object_left_by_an_earlier_run(self):
+        """A database carried over from an earlier run (in/files/.duck.db) may hold the input as the other type."""
+        in_table = self._sliced_parquet_input(self.TYPED_MANIFEST, "typed")
+        connection, _ = self._load(in_table, "typed", as_views=False)
+
+        _, result = self._load(in_table, "typed", as_views=True, connection=connection)
+        self.assertTrue(result.is_view)
+        self.assertEqual(self._object_type(connection, "typed"), "view")
+
+        _, result = self._load(in_table, "typed", as_views=False, connection=connection)
+        self.assertFalse(result.is_view)
+        self.assertEqual(self._object_type(connection, "typed"), "table")
+        self.assertEqual(connection.execute("SELECT count(*) FROM typed").fetchone()[0], 3)
