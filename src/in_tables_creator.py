@@ -48,10 +48,11 @@ class CreatedTable:
 class LocalTableCreator:
     """Create tables from local files (CSV, Parquet)."""
 
-    def __init__(self, connection, dtypes_infer=True):
+    def __init__(self, connection, dtypes_infer=True, parquet_as_views=False):
         self.connection = connection
         self.logger = logging.getLogger(self.__class__.__name__)
         self.dtypes_infer = dtypes_infer
+        self.parquet_as_views = parquet_as_views
 
     def create_table(
         self, in_table: TableDefinition, table_name: str, file_type: FileType = FileType.CSV
@@ -191,16 +192,18 @@ class LocalTableCreator:
             else:
                 cast_exprs.append(f'"{col}"')
         select_clause = ", ".join(cast_exprs)
-        self.connection.execute(
-            f"CREATE OR REPLACE TABLE '{table_name}' AS SELECT {select_clause} FROM read_parquet('{path}')"
-        )
-        return CreatedTable(name=table_name, is_view=False)
+        return self._create_parquet_relation(table_name, f"SELECT {select_clause} FROM read_parquet('{path}')")
 
     def _create_parquet_table_without_casting(self, table_name: str, path) -> CreatedTable:
         """Create Parquet table without type casting."""
         self.logger.debug("Processing Parquet without type casting")
-        self.connection.execute(f"CREATE OR REPLACE TABLE '{table_name}' AS FROM read_parquet('{path}')")
-        return CreatedTable(name=table_name, is_view=False)
+        return self._create_parquet_relation(table_name, f"FROM read_parquet('{path}')")
+
+    def _create_parquet_relation(self, table_name: str, query: str) -> CreatedTable:
+        """Create a view over the Parquet files, or copy them into a table (the default)."""
+        object_type = "VIEW" if self.parquet_as_views else "TABLE"
+        self.connection.execute(f"CREATE OR REPLACE {object_type} '{table_name}' AS {query}")
+        return CreatedTable(name=table_name, is_view=self.parquet_as_views)
 
     def _create_empty_table_from_manifest(
         self, table_name: str, in_table: TableDefinition, to_cast: list[str]

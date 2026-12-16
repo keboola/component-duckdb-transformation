@@ -73,6 +73,7 @@ The component uses a block-based configuration structure:
     "threads": 4,
     "max_memory_mb": 2048,
     "dtypes_infer": false,
+    "parquet_inputs_as_views": false,
     "debug": false,
     "syntax_check_on_startup": false,
     "duckdb_version": "latest"
@@ -85,6 +86,10 @@ The component uses a block-based configuration structure:
 - `threads`: Number of parallel threads for query execution (None for auto-detection)
 - `max_memory_mb`: Memory limit for DuckDB in MB (None for auto-detection)
 - `dtypes_infer`: Enable automatic data type inference for CSV files (default: false)
+- `parquet_inputs_as_views`: Expose Parquet input tables as views over the input files instead of copying them into tables (default: false). This skips the load step, so a job with large Parquet inputs starts its queries sooner. Things to know before you turn it on:
+  - A view is read-only. A script that runs `INSERT`, `UPDATE`, `DELETE` or `ALTER` on an input table, or `CREATE OR REPLACE TABLE` with the name of an input table, fails.
+  - A view reads the Parquet files again on each query. A script that reads the same large input many times can be slower than with a table.
+  - CSV inputs are always views. Empty Parquet inputs (no files) are always tables.
 - `debug`: Enable debug logging (default: false)
 - `syntax_check_on_startup`: Validate SQL syntax before execution (default: false)
 - `duckdb_version`: DuckDB runtime version. Use `"latest"` (default) to always resolve to the most recent supported version, or pin to a specific one (e.g. `"2.0.0"`, `"1.5.2"`, `"1.4.4"`). See [Supported DuckDB Versions](#supported-duckdb-versions).

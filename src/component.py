@@ -142,7 +142,7 @@ class Component(ComponentBase):
         # Map storage table ID -> desired DuckDB table name from input mapping
         source_to_destination = {m.source: m.destination for m in self.configuration.tables_input_mapping}
         source_to_file_type = {m.source: m.file_type for m in self.configuration.tables_input_mapping}
-        creator = LocalTableCreator(self._connection, self.params.dtypes_infer)
+        creator = LocalTableCreator(self._connection, self.params.dtypes_infer, self.params.parquet_inputs_as_views)
         for in_table in self.get_input_tables_definitions():
             # Input mapping destination overrides the table definition name.
             # For input tables, the storage ID is in in_table.id (not in_table.destination).
