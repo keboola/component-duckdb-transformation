@@ -19,7 +19,7 @@ from actions.lineage_visualization import LineageVisualizationAction
 from configuration import Configuration
 from in_tables_creator import FileType, LocalTableCreator
 from query_orchestrator import BlockOrchestrator
-from session_state import SessionState
+from session_state import PROFILING_SETTINGS, SessionState
 from validators import SQLValidator
 
 
@@ -160,7 +160,7 @@ class Component(ComponentBase):
         start_time = time.time()
         cursor = self._connection.cursor()
         try:
-            self._session_state.apply(cursor)
+            self._session_state.apply(cursor, exclude_settings=PROFILING_SETTINGS)
             for table in self.configuration.tables_output_mapping:
                 try:
                     # Get table schema

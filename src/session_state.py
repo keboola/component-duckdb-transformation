@@ -12,6 +12,18 @@ VARIABLES_QUERY = "SELECT name, type FROM duckdb_variables() ORDER BY name"
 # Schema/search_path changes are not propagated: Keboola output mapping exports unqualified
 # table names from the default schema, so carrying them over breaks existing configs using SET schema.
 EXCLUDED_SETTINGS = frozenset({"schema", "search_path"})
+# Profiling settings are omitted when exporting output tables so internal DESCRIBE/COPY
+# statements do not overwrite a query profile saved by the transformation.
+PROFILING_SETTINGS = frozenset(
+    {
+        "custom_profiling_settings",
+        "enable_profiling",
+        "profile_output",
+        "profiling_coverage",
+        "profiling_mode",
+        "profiling_output",
+    }
+)
 
 
 def _quote_identifier(name: str) -> str:
@@ -45,9 +57,11 @@ class SessionState:
     def is_empty(self) -> bool:
         return not self.settings and not self.variables
 
-    def apply(self, cursor: DuckDBPyConnection) -> None:
+    def apply(self, cursor: DuckDBPyConnection, exclude_settings: frozenset[str] = frozenset()) -> None:
         """Apply settings first, so values that depend on them (e.g. TIMESTAMPTZ and TimeZone) are cast correctly."""
         for name, value in self.settings.items():
+            if name.lower() in exclude_settings:
+                continue
             cursor.execute(f"SET SESSION {_quote_identifier(name)} = ?", [value])
         for variable in self.variables:
             cursor.execute(

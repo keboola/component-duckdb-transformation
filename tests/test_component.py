@@ -61,3 +61,46 @@ class TestComponent(unittest.TestCase):
             with open(data_dir / "out" / "tables" / "out_view", newline="") as f:
                 rows = list(csv.reader(f))
             self.assertEqual(rows, [["msg"], ["hello"]])
+
+    def test_export_tables_does_not_overwrite_query_profile(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir)
+            (data_dir / "in" / "tables").mkdir(parents=True)
+            (data_dir / "in" / "files").mkdir(parents=True)
+            (data_dir / "out" / "tables").mkdir(parents=True)
+            (data_dir / "out" / "files").mkdir(parents=True)
+            config = {
+                "parameters": {
+                    "blocks": [
+                        {
+                            "name": "Block 1",
+                            "codes": [
+                                {
+                                    "name": "Code 1",
+                                    "script": [
+                                        "SET enable_profiling = 'json'",
+                                        "SET profiling_output = 'out/files/query.json'",
+                                        "CREATE TABLE result AS SELECT 1 AS id",
+                                    ],
+                                }
+                            ],
+                        }
+                    ]
+                },
+                "storage": {
+                    "output": {
+                        "tables": [
+                            {
+                                "source": "result",
+                                "destination": "out.c-main.result",
+                            }
+                        ]
+                    }
+                },
+            }
+            (data_dir / "config.json").write_text(json.dumps(config))
+            with mock.patch.dict(os.environ, {"KBC_DATADIR": str(data_dir)}):
+                comp = Component()
+                comp.run()
+            profile = json.loads((data_dir / "out" / "files" / "query.json").read_text())
+            self.assertIn("CREATE TABLE result", profile["query_name"])
