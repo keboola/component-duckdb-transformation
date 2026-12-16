@@ -602,3 +602,63 @@ def test_output_table_stays_exportable_after_set_schema():
     # The component exports output tables from this connection, which never ran the SET.
     connection = _run(blocks)
     assert connection.execute("SELECT id FROM out").fetchall() == [(1,)]
+
+
+def test_output_table_stays_exportable_after_set_search_path():
+    blocks = [
+        Block(
+            name="B",
+            codes=[
+                Code(
+                    name="code",
+                    script=[
+                        "CREATE SCHEMA staging",
+                        "SET search_path = 'staging'",
+                        "CREATE TABLE out AS SELECT 1 AS id",
+                    ],
+                )
+            ],
+        )
+    ]
+    connection = _run(blocks)
+    assert connection.execute("SELECT id FROM out").fetchall() == [(1,)]
+
+
+def test_attached_database_set_schema_does_not_abort():
+    blocks = [
+        Block(
+            name="B",
+            codes=[
+                Code(
+                    name="code",
+                    script=[
+                        "ATTACH ':memory:' AS scratch",
+                        "CREATE SCHEMA scratch.staging",
+                        "SET schema = 'scratch.staging'",
+                        "CREATE TABLE out AS SELECT 1 AS id",
+                    ],
+                )
+            ],
+        )
+    ]
+    connection = _run(blocks)
+    assert connection.execute("SELECT id FROM out").fetchall() == [(1,)]
+
+
+def test_pivot_set_variable_is_propagated():
+    blocks = [
+        Block(
+            name="B",
+            codes=[
+                Code(
+                    name="code",
+                    script=[
+                        "SET VARIABLE x = (PIVOT (SELECT 'a' AS k, 1 AS v) ON k USING SUM(v))",
+                        "CREATE TABLE report AS SELECT getvariable('x') AS id",
+                    ],
+                )
+            ],
+        )
+    ]
+    connection = _run(blocks)
+    assert connection.execute("SELECT id FROM report").fetchall() == [(1,)]

@@ -1,5 +1,9 @@
+import csv
+import json
 import os
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from freezegun import freeze_time
@@ -14,3 +18,46 @@ class TestComponent(unittest.TestCase):
         with self.assertRaises(ValueError):
             comp = Component()
             comp.run()
+
+    def test_export_view_uses_session_state(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir)
+            (data_dir / "in" / "tables").mkdir(parents=True)
+            (data_dir / "in" / "files").mkdir(parents=True)
+            (data_dir / "out" / "tables").mkdir(parents=True)
+            (data_dir / "out" / "files").mkdir(parents=True)
+            config = {
+                "parameters": {
+                    "blocks": [
+                        {
+                            "name": "Block 1",
+                            "codes": [
+                                {
+                                    "name": "Code 1",
+                                    "script": [
+                                        "SET VARIABLE greeting = 'hello'",
+                                        "CREATE VIEW out_view AS SELECT getvariable('greeting') AS msg",
+                                    ],
+                                }
+                            ],
+                        }
+                    ]
+                },
+                "storage": {
+                    "output": {
+                        "tables": [
+                            {
+                                "source": "out_view",
+                                "destination": "out.c-main.out_view",
+                            }
+                        ]
+                    }
+                },
+            }
+            (data_dir / "config.json").write_text(json.dumps(config))
+            with mock.patch.dict(os.environ, {"KBC_DATADIR": str(data_dir)}):
+                comp = Component()
+                comp.run()
+            with open(data_dir / "out" / "tables" / "out_view", newline="") as f:
+                rows = list(csv.reader(f))
+            self.assertEqual(rows, [["msg"], ["hello"]])

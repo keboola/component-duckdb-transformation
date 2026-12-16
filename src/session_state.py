@@ -9,6 +9,9 @@ from keboola.component.exceptions import UserException
 # Only LOCAL settings can differ per connection; a plain SET of a GLOBAL setting is already shared.
 SETTINGS_QUERY = "SELECT name, value FROM duckdb_settings() WHERE scope = 'LOCAL'"
 VARIABLES_QUERY = "SELECT name, type FROM duckdb_variables() ORDER BY name"
+# Schema/search_path changes are not propagated: Keboola output mapping exports unqualified
+# table names from the default schema, so carrying them over breaks existing configs using SET schema.
+EXCLUDED_SETTINGS = frozenset({"schema", "search_path"})
 
 
 def _quote_identifier(name: str) -> str:
@@ -64,7 +67,7 @@ class SessionState:
         settings = {
             name: value
             for name, value in current_settings.items()
-            if value is not None and value != default_settings.get(name)
+            if value is not None and name.lower() not in EXCLUDED_SETTINGS and value != default_settings.get(name)
         }
 
         variables = []
