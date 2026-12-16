@@ -1,7 +1,10 @@
 """Session state (variables and settings) shared across DuckDB cursors."""
 
+import json
 import logging
+import os
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from duckdb import DuckDBPyConnection
 from keboola.component.exceptions import UserException
@@ -24,6 +27,40 @@ PROFILING_SETTINGS = frozenset(
         "profiling_output",
     }
 )
+
+
+_PROFILE_FORMATS = ("json", "query_tree", "query_tree_optimizer")
+
+
+def _snapshot_cursor_profiles(cursor: DuckDBPyConnection) -> dict[str, str]:
+    """Read the last user query's profile from `cursor` in memory before capture queries overwrite it."""
+    try:
+        json_profile = cursor.get_profiling_information("json")
+        parsed = json.loads(json_profile)
+    except Exception:
+        return {}
+    if isinstance(parsed, dict) and set(parsed) == {"result"}:
+        return {}
+    profiles = {"json": json_profile}
+    for fmt in _PROFILE_FORMATS[1:]:
+        try:
+            profiles[fmt] = cursor.get_profiling_information(fmt)
+        except Exception:
+            pass
+    return profiles
+
+
+def _restore_profile_output(
+    output_path: str,
+    fmt: str,
+    pre_capture_profiles: dict[str, str],
+    prev_output_path: str | None,
+    prev_file_bytes: bytes | None,
+) -> None:
+    if fmt in pre_capture_profiles:
+        Path(output_path).write_text(pre_capture_profiles[fmt], encoding="utf-8")
+    elif prev_file_bytes is not None and output_path == prev_output_path:
+        Path(output_path).write_bytes(prev_file_bytes)
 
 
 def _quote_identifier(name: str) -> str:
@@ -70,44 +107,69 @@ class SessionState:
             )
 
     @staticmethod
-    def capture(cursor: DuckDBPyConnection, connection: DuckDBPyConnection) -> "SessionState":
+    def capture(
+        cursor: DuckDBPyConnection,
+        connection: DuckDBPyConnection,
+        previous_state: "SessionState | None" = None,
+    ) -> "SessionState":
         """Capture the variables of `cursor` and its settings that differ from a fresh cursor of `connection`."""
+        pre_capture_profiles = _snapshot_cursor_profiles(cursor)
+        prev_output_path = None
+        prev_file_bytes = None
+        if previous_state is not None:
+            prev_output_path = previous_state.settings.get("profiling_output") or previous_state.settings.get(
+                "profile_output"
+            )
+            if prev_output_path and os.path.isfile(prev_output_path):
+                prev_file_bytes = Path(prev_output_path).read_bytes()
+
         current_settings = dict(cursor.execute(SETTINGS_QUERY).fetchall())
-        fresh_cursor = connection.cursor()
-        try:
-            default_settings = dict(fresh_cursor.execute(SETTINGS_QUERY).fetchall())
-        finally:
-            fresh_cursor.close()
-        settings = {
-            name: value
-            for name, value in current_settings.items()
-            if value is not None and name.lower() not in EXCLUDED_SETTINGS and value != default_settings.get(name)
-        }
+        # Disable profiling on this cursor before running the remaining introspection queries
+        # so they do not emit additional profiles.
+        if current_settings.get("enable_profiling"):
+            cursor.execute("PRAGMA disable_profiling")
 
-        variables = []
-        for name, variable_type in cursor.execute(VARIABLES_QUERY).fetchall():
-            [(value,)] = cursor.execute(f"SELECT getvariable({_quote_literal(name)})::VARCHAR").fetchall()
-            [(round_trips,)] = cursor.execute(
-                f"SELECT CAST(? AS {variable_type}) IS NOT DISTINCT FROM getvariable({_quote_literal(name)})",
-                [value],
-            ).fetchall()
-            if not round_trips:
-                raise UserException(
-                    f"Variable '{name}' of type {variable_type} cannot be passed to the following queries. "
-                    "Use a supported type (e.g. VARCHAR, numbers, dates, lists, structs) or a one-row table."
-                )
-            variables.append(Variable(name=name, type=variable_type, value=value))
-
-        state = SessionState(settings=settings, variables=tuple(variables))
-        check_cursor = connection.cursor()
         try:
-            state.apply(check_cursor)
-        except Exception as e:
-            raise UserException(f"Session state cannot be passed to the following queries: {e}") from e
+            fresh_cursor = connection.cursor()
+            try:
+                default_settings = dict(fresh_cursor.execute(SETTINGS_QUERY).fetchall())
+            finally:
+                fresh_cursor.close()
+            settings = {
+                name: value
+                for name, value in current_settings.items()
+                if value is not None and name.lower() not in EXCLUDED_SETTINGS and value != default_settings.get(name)
+            }
+
+            variables = []
+            for name, variable_type in cursor.execute(VARIABLES_QUERY).fetchall():
+                [(value,)] = cursor.execute(f"SELECT getvariable({_quote_literal(name)})::VARCHAR").fetchall()
+                [(round_trips,)] = cursor.execute(
+                    f"SELECT CAST(? AS {variable_type}) IS NOT DISTINCT FROM getvariable({_quote_literal(name)})",
+                    [value],
+                ).fetchall()
+                if not round_trips:
+                    raise UserException(
+                        f"Variable '{name}' of type {variable_type} cannot be passed to the following queries. "
+                        "Use a supported type (e.g. VARCHAR, numbers, dates, lists, structs) or a one-row table."
+                    )
+                variables.append(Variable(name=name, type=variable_type, value=value))
+
+            state = SessionState(settings=settings, variables=tuple(variables))
+            check_cursor = connection.cursor()
+            try:
+                state.apply(check_cursor)
+            except Exception as e:
+                raise UserException(f"Session state cannot be passed to the following queries: {e}") from e
+            finally:
+                check_cursor.close()
+            logging.info(
+                f"Session state applied to all following queries: settings {sorted(state.settings)}, "
+                f"variables {[variable.name for variable in state.variables]}"
+            )
+            return state
         finally:
-            check_cursor.close()
-        logging.info(
-            f"Session state applied to all following queries: settings {sorted(state.settings)}, "
-            f"variables {[variable.name for variable in state.variables]}"
-        )
-        return state
+            fmt = current_settings.get("enable_profiling")
+            output_path = current_settings.get("profiling_output") or current_settings.get("profile_output")
+            if fmt and fmt != "no_output" and output_path:
+                _restore_profile_output(output_path, fmt, pre_capture_profiles, prev_output_path, prev_file_bytes)
