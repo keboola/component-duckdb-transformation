@@ -53,15 +53,25 @@ def _is_enable_profiling_control(stmt_sql: str) -> bool:
 
     first = tokens[0].text.lower()
     if first in ("set", "reset"):
-        idx = 1
-        second = tokens[idx].text.lower()
+        rest = tokens[1:]
+        if first == "reset" and len(rest) == 1:
+            # SQLGlot tokenizes RESET as a command and bundles its payload into one raw token;
+            # re-tokenize the payload so scopes, comments, and identifiers are parsed individually.
+            try:
+                rest = sqlglot.tokenize(rest[0].text, read="duckdb")
+            except sqlglot.errors.TokenError:
+                return False
+        if not rest:
+            return False
+        idx = 0
+        second = rest[idx].text.lower()
         if second == "variable":
             return False
         if second in _SET_SCOPES:
             idx += 1
-            if idx >= len(tokens):
+            if idx >= len(rest):
                 return False
-        target = tokens[idx].text.strip('"').lower()
+        target = rest[idx].text.strip('"').lower()
         return target in _ENABLE_PROFILING_SETTINGS
     if first == "pragma":
         target = tokens[1].text.strip('"').lower()

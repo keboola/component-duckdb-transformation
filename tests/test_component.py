@@ -323,3 +323,45 @@ class TestComponent(unittest.TestCase):
             output_csv = (data_dir / "out" / "tables" / "result").read_text().strip().splitlines()
             self.assertEqual(output_csv, ['"x"', '"1"'])
             self.assertEqual(comp._session_state.settings, {})
+
+    def test_reset_session_enable_profiling_clears_old_format(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir)
+            (data_dir / "in" / "tables").mkdir(parents=True)
+            (data_dir / "in" / "files").mkdir(parents=True)
+            (data_dir / "out" / "tables").mkdir(parents=True)
+            (data_dir / "out" / "files").mkdir(parents=True)
+            config = {
+                "parameters": {
+                    "blocks": [
+                        {
+                            "name": "Block 1",
+                            "codes": [
+                                {
+                                    "name": "Code 1",
+                                    "script": [
+                                        "SET enable_profiling = 'json'",
+                                        "RESET SESSION enable_profiling; SET profiling_output = 'out/files/report.txt'",
+                                        "CREATE TABLE result AS SELECT 1 AS id",
+                                    ],
+                                }
+                            ],
+                        }
+                    ]
+                },
+                "storage": {
+                    "output": {
+                        "tables": [
+                            {
+                                "source": "result",
+                                "destination": "out.c-main.result",
+                            }
+                        ]
+                    }
+                },
+            }
+            (data_dir / "config.json").write_text(json.dumps(config))
+            with mock.patch.dict(os.environ, {"KBC_DATADIR": str(data_dir)}):
+                comp = Component()
+                comp.run()
+            self.assertNotIn("enable_profiling", comp._session_state.settings)
