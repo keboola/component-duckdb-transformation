@@ -1,0 +1,42 @@
+{
+  "parameters": {
+    "blocks": [
+      {
+        "name": "Block 1",
+        "codes": [
+          {
+            "name": "set session state",
+            "script": [
+              "SET VARIABLE test_var = 42;",
+              "SET TimeZone = 'America/New_York';"
+            ]
+          }
+        ]
+      },
+      {
+        "name": "Block 2",
+        "codes": [
+          {
+            "name": "read session state",
+            "script": [
+              "CREATE TABLE result AS SELECT getvariable('test_var') AS test_var, current_setting('TimeZone') AS tz;"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "storage": {
+    "output": {
+      "tables": [
+        {
+          "destination": "out.c-out.result",
+          "source": "result"
+        }
+      ]
+    },
+    "input": {
+      "tables": []
+    }
+  }
+}

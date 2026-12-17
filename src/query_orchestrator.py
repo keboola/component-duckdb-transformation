@@ -418,9 +418,7 @@ class BlockOrchestrator:
             self.session_state.apply(cursor)
             cursor.execute(query.sql)
             if query.is_session:
-                self.session_state = SessionState.capture(
-                    cursor, self.connection, query_sql=query.sql, previous_state=self.session_state
-                )
+                self.session_state = SessionState.capture(cursor, self.connection)
         finally:
             cursor.close()
         duration = time.time() - start

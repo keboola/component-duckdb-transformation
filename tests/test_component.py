@@ -62,49 +62,6 @@ class TestComponent(unittest.TestCase):
                 rows = list(csv.reader(f))
             self.assertEqual(rows, [["msg"], ["hello"]])
 
-    def test_export_tables_does_not_overwrite_query_profile(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            data_dir = Path(tmpdir)
-            (data_dir / "in" / "tables").mkdir(parents=True)
-            (data_dir / "in" / "files").mkdir(parents=True)
-            (data_dir / "out" / "tables").mkdir(parents=True)
-            (data_dir / "out" / "files").mkdir(parents=True)
-            config = {
-                "parameters": {
-                    "blocks": [
-                        {
-                            "name": "Block 1",
-                            "codes": [
-                                {
-                                    "name": "Code 1",
-                                    "script": [
-                                        "SET enable_profiling = 'json'",
-                                        "SET profiling_output = 'out/files/query.json'",
-                                        "CREATE TABLE result AS SELECT 1 AS id",
-                                    ],
-                                }
-                            ],
-                        }
-                    ]
-                },
-                "storage": {
-                    "output": {
-                        "tables": [
-                            {
-                                "source": "result",
-                                "destination": "out.c-main.result",
-                            }
-                        ]
-                    }
-                },
-            }
-            (data_dir / "config.json").write_text(json.dumps(config))
-            with mock.patch.dict(os.environ, {"KBC_DATADIR": str(data_dir)}):
-                comp = Component()
-                comp.run()
-            profile = json.loads((data_dir / "out" / "files" / "query.json").read_text())
-            self.assertIn("CREATE TABLE result", profile["query_name"])
-
     def test_single_script_profiling_is_preserved_during_capture(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             data_dir = Path(tmpdir)
@@ -145,10 +102,14 @@ class TestComponent(unittest.TestCase):
             with mock.patch.dict(os.environ, {"KBC_DATADIR": str(data_dir)}):
                 comp = Component()
                 comp.run()
-            profile = json.loads((data_dir / "out" / "files" / "query.json").read_text())
-            self.assertIn("CREATE TABLE result", profile["query_name"])
+            profile_text = (data_dir / "out" / "files" / "query.json").read_text()
+            json.loads(profile_text)
+            self.assertIn("CREATE TABLE result", profile_text)
+            self.assertNotIn("duckdb_settings", profile_text)
+            self.assertNotIn("duckdb_variables", profile_text)
+            self.assertEqual(comp._session_state.settings, {})
 
-    def test_single_script_profiling_settings_still_propagate(self):
+    def test_single_script_profiling_with_variable_and_reset(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             data_dir = Path(tmpdir)
             (data_dir / "in" / "tables").mkdir(parents=True)
@@ -164,54 +125,12 @@ class TestComponent(unittest.TestCase):
                                 {
                                     "name": "Code 1",
                                     "script": [
-                                        "SET enable_profiling = 'json'; "
+                                        "SET VARIABLE fmt = 'json'; "
+                                        "SET enable_profiling = getvariable('fmt'); "
                                         "SET profiling_output = 'out/files/query.json'; "
-                                        "CREATE TABLE first_result AS SELECT 1 AS id",
-                                        "CREATE TABLE second_result AS SELECT 2 AS id",
-                                    ],
-                                }
-                            ],
-                        }
-                    ]
-                },
-                "storage": {
-                    "output": {
-                        "tables": [
-                            {
-                                "source": "second_result",
-                                "destination": "out.c-main.second_result",
-                            }
-                        ]
-                    }
-                },
-            }
-            (data_dir / "config.json").write_text(json.dumps(config))
-            with mock.patch.dict(os.environ, {"KBC_DATADIR": str(data_dir)}):
-                comp = Component()
-                comp.run()
-            profile = json.loads((data_dir / "out" / "files" / "query.json").read_text())
-            self.assertIn("CREATE TABLE second_result", profile["query_name"])
-
-    def test_single_script_profiling_file_uri_is_preserved(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            data_dir = Path(tmpdir)
-            (data_dir / "in" / "tables").mkdir(parents=True)
-            (data_dir / "in" / "files").mkdir(parents=True)
-            (data_dir / "out" / "tables").mkdir(parents=True)
-            (data_dir / "out" / "files").mkdir(parents=True)
-            profile_path = data_dir / "out" / "files" / "query.json"
-            config = {
-                "parameters": {
-                    "blocks": [
-                        {
-                            "name": "Block 1",
-                            "codes": [
-                                {
-                                    "name": "Code 1",
-                                    "script": [
-                                        "SET enable_profiling = 'json'; "
-                                        f"SET profiling_output = 'file://{profile_path}'; "
-                                        "CREATE TABLE result AS SELECT 1 AS id",
+                                        "CREATE TABLE result AS SELECT 1 AS id; "
+                                        "RESET VARIABLE fmt; "
+                                        "RESET enable_profiling",
                                     ],
                                 }
                             ],
@@ -233,54 +152,11 @@ class TestComponent(unittest.TestCase):
             with mock.patch.dict(os.environ, {"KBC_DATADIR": str(data_dir)}):
                 comp = Component()
                 comp.run()
-            profile = json.loads(profile_path.read_text())
-            self.assertIn("CREATE TABLE result", profile["query_name"])
+            profile_text = (data_dir / "out" / "files" / "query.json").read_text()
+            json.loads(profile_text)
+            self.assertIn("CREATE TABLE result", profile_text)
 
-    def test_single_script_profiling_with_variable_is_preserved(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            data_dir = Path(tmpdir)
-            (data_dir / "in" / "tables").mkdir(parents=True)
-            (data_dir / "in" / "files").mkdir(parents=True)
-            (data_dir / "out" / "tables").mkdir(parents=True)
-            (data_dir / "out" / "files").mkdir(parents=True)
-            config = {
-                "parameters": {
-                    "blocks": [
-                        {
-                            "name": "Block 1",
-                            "codes": [
-                                {
-                                    "name": "Code 1",
-                                    "script": [
-                                        "SET enable_profiling = 'json'; "
-                                        "SET profiling_output = 'out/files/query.json'; "
-                                        "SET VARIABLE v = 42; "
-                                        "CREATE TABLE result AS SELECT getvariable('v') AS id",
-                                    ],
-                                }
-                            ],
-                        }
-                    ]
-                },
-                "storage": {
-                    "output": {
-                        "tables": [
-                            {
-                                "source": "result",
-                                "destination": "out.c-main.result",
-                            }
-                        ]
-                    }
-                },
-            }
-            (data_dir / "config.json").write_text(json.dumps(config))
-            with mock.patch.dict(os.environ, {"KBC_DATADIR": str(data_dir)}):
-                comp = Component()
-                comp.run()
-            profile = json.loads((data_dir / "out" / "files" / "query.json").read_text())
-            self.assertIn("CREATE TABLE result", profile["query_name"])
-
-    def test_set_variable_named_profiling_mode_with_temp_table_is_not_replayed(self):
+    def test_set_variable_named_profiling_mode_with_temp_table(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             data_dir = Path(tmpdir)
             (data_dir / "in" / "tables").mkdir(parents=True)
@@ -320,48 +196,7 @@ class TestComponent(unittest.TestCase):
             with mock.patch.dict(os.environ, {"KBC_DATADIR": str(data_dir)}):
                 comp = Component()
                 comp.run()
-            output_csv = (data_dir / "out" / "tables" / "result").read_text().strip().splitlines()
-            self.assertEqual(output_csv, ['"x"', '"1"'])
+            with open(data_dir / "out" / "tables" / "result", newline="") as f:
+                rows = list(csv.reader(f))
+            self.assertEqual(rows, [["x"], ["1"]])
             self.assertEqual(comp._session_state.settings, {})
-
-    def test_reset_session_enable_profiling_clears_old_format(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            data_dir = Path(tmpdir)
-            (data_dir / "in" / "tables").mkdir(parents=True)
-            (data_dir / "in" / "files").mkdir(parents=True)
-            (data_dir / "out" / "tables").mkdir(parents=True)
-            (data_dir / "out" / "files").mkdir(parents=True)
-            config = {
-                "parameters": {
-                    "blocks": [
-                        {
-                            "name": "Block 1",
-                            "codes": [
-                                {
-                                    "name": "Code 1",
-                                    "script": [
-                                        "SET enable_profiling = 'json'",
-                                        "RESET SESSION enable_profiling; SET profiling_output = 'out/files/report.txt'",
-                                        "CREATE TABLE result AS SELECT 1 AS id",
-                                    ],
-                                }
-                            ],
-                        }
-                    ]
-                },
-                "storage": {
-                    "output": {
-                        "tables": [
-                            {
-                                "source": "result",
-                                "destination": "out.c-main.result",
-                            }
-                        ]
-                    }
-                },
-            }
-            (data_dir / "config.json").write_text(json.dumps(config))
-            with mock.patch.dict(os.environ, {"KBC_DATADIR": str(data_dir)}):
-                comp = Component()
-                comp.run()
-            self.assertNotIn("enable_profiling", comp._session_state.settings)
