@@ -3,7 +3,7 @@
 import logging
 from dataclasses import dataclass, field
 
-from duckdb import DuckDBPyConnection
+from duckdb import DuckDBPyConnection, InvalidInputException
 from keboola.component.exceptions import UserException
 
 # Only LOCAL settings can differ per connection; a plain SET of a GLOBAL setting is already shared.
@@ -74,7 +74,12 @@ class SessionState:
         """Capture the variables of `cursor` and its settings that differ from a fresh cursor of `connection`."""
         # Suppress profile output on this cursor before running any introspection queries so a profile
         # written by the user's statement is never overwritten (works across DuckDB 1.4.4, 1.5.2, and 2.0.0).
-        cursor.execute("SET enable_profiling = 'no_output'")
+        # PRAGMA disable_profiling also succeeds when lock_configuration = true on DuckDB 1.4.4/1.5.2; on 2.0.0
+        # locked configuration rejects it with InvalidInputException, which we ignore so locked scripts still run.
+        try:
+            cursor.execute("PRAGMA disable_profiling")
+        except InvalidInputException:
+            pass
 
         current_settings = dict(cursor.execute(SETTINGS_QUERY).fetchall())
         fresh_cursor = connection.cursor()

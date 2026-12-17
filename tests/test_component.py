@@ -200,3 +200,46 @@ class TestComponent(unittest.TestCase):
                 rows = list(csv.reader(f))
             self.assertEqual(rows, [["x"], ["1"]])
             self.assertEqual(comp._session_state.settings, {})
+
+    def test_lock_configuration_allows_subsequent_queries_and_export(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir)
+            (data_dir / "in" / "tables").mkdir(parents=True)
+            (data_dir / "in" / "files").mkdir(parents=True)
+            (data_dir / "out" / "tables").mkdir(parents=True)
+            (data_dir / "out" / "files").mkdir(parents=True)
+            config = {
+                "parameters": {
+                    "blocks": [
+                        {
+                            "name": "Block 1",
+                            "codes": [
+                                {
+                                    "name": "Code 1",
+                                    "script": [
+                                        "SET lock_configuration = true",
+                                        "CREATE TABLE result AS SELECT 42 AS id",
+                                    ],
+                                }
+                            ],
+                        }
+                    ]
+                },
+                "storage": {
+                    "output": {
+                        "tables": [
+                            {
+                                "source": "result",
+                                "destination": "out.c-main.result",
+                            }
+                        ]
+                    }
+                },
+            }
+            (data_dir / "config.json").write_text(json.dumps(config))
+            with mock.patch.dict(os.environ, {"KBC_DATADIR": str(data_dir)}):
+                comp = Component()
+                comp.run()
+            with open(data_dir / "out" / "tables" / "result", newline="") as f:
+                rows = list(csv.reader(f))
+            self.assertEqual(rows, [["id"], ["42"]])
