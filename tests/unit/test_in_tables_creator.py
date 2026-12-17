@@ -1,6 +1,7 @@
 import json
 import shutil
 import tempfile
+import threading
 import unittest
 from collections import OrderedDict
 from pathlib import Path
@@ -265,3 +266,163 @@ class TestEmptyParquetTable(unittest.TestCase):
             schema,
             {"too_wide": "DECIMAL(38,9)", "no_length": "DECIMAL(38,9)", "lowercase_type": "BIGINT"},
         )
+
+
+class TestParquetInputsAsViews(unittest.TestCase):
+    """With parquet_inputs_as_views on, Parquet inputs are views over read_parquet, not copied tables."""
+
+    TYPED_MANIFEST = {
+        "id": "in.c-test.typed",
+        "columns": ["id", "name", "amount"],
+        "column_metadata": {
+            "id": [{"key": "KBC.datatype.basetype", "value": "INTEGER"}],
+            "name": [{"key": "KBC.datatype.basetype", "value": "STRING"}],
+            "amount": [{"key": "KBC.datatype.basetype", "value": "NUMERIC"}],
+        },
+    }
+    UNTYPED_MANIFEST = {"id": "in.c-test.untyped", "columns": ["id", "name", "amount"], "column_metadata": {}}
+
+    def _sliced_parquet_input(self, manifest: dict, table_dir: str, rows_count: int | None = None):
+        data_dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, data_dir, True)
+        tables_dir = data_dir / "in" / "tables"
+        (tables_dir / table_dir).mkdir(parents=True)
+        (data_dir / "out" / "tables").mkdir(parents=True)
+        if rows_count is not None:
+            manifest = dict(manifest, rows_count=rows_count)
+        (tables_dir / f"{table_dir}.manifest").write_text(json.dumps(manifest))
+        (data_dir / "config.json").write_text(json.dumps({"parameters": {}, "storage": {}}))
+        if rows_count != 0:
+            writer = duckdb.connect()
+            # Two slices, with ids stored as DECIMAL(38,0) the way Snowflake exports INTEGER columns.
+            for part, ids in (("part1", "(1), (2)"), ("part2", "(3)")):
+                writer.execute(
+                    f"COPY (SELECT CAST(i AS DECIMAL(38,0)) AS id, 'n' || i AS name, CAST(i * 1.5 AS DECIMAL(10,2)) "
+                    f"AS amount FROM (VALUES {ids}) t(i)) "
+                    f"TO '{tables_dir / table_dir}/{part}.parquet' (FORMAT PARQUET)"
+                )
+            writer.close()
+        return CommonInterface(data_folder_path=str(data_dir)).get_input_tables_definitions()[0]
+
+    def _load(self, in_table, table_name: str, as_views: bool, connection=None):
+        if connection is None:
+            connection = duckdb.connect()
+            self.addCleanup(connection.close)
+        result = LocalTableCreator(connection, dtypes_infer=True, parquet_as_views=as_views).create_table(
+            in_table, table_name=table_name, file_type=FileType.PARQUET
+        )
+        return connection, result
+
+    @staticmethod
+    def _object_type(connection, name: str) -> str | None:
+        if connection.execute("SELECT 1 FROM duckdb_views() WHERE view_name = ?", [name]).fetchone():
+            return "view"
+        if connection.execute("SELECT 1 FROM duckdb_tables() WHERE table_name = ?", [name]).fetchone():
+            return "table"
+        return None
+
+    @staticmethod
+    def _schema(connection, name: str) -> dict:
+        return {row[0]: row[1] for row in connection.execute(f"DESCRIBE '{name}'").fetchall()}
+
+    def test_casting_path_creates_view_with_bigint_cast(self):
+        in_table = self._sliced_parquet_input(self.TYPED_MANIFEST, "typed")
+        connection, result = self._load(in_table, "typed", as_views=True)
+
+        self.assertTrue(result.is_view)
+        self.assertEqual(self._object_type(connection, "typed"), "view")
+        self.assertEqual(self._schema(connection, "typed")["id"], "BIGINT")
+        self.assertEqual(
+            connection.execute("SELECT id, name FROM typed ORDER BY id").fetchall(),
+            [(1, "n1"), (2, "n2"), (3, "n3")],
+        )
+
+    def test_non_casting_path_creates_view_with_parquet_types(self):
+        in_table = self._sliced_parquet_input(self.UNTYPED_MANIFEST, "untyped")
+        connection, result = self._load(in_table, "untyped", as_views=True)
+
+        self.assertTrue(result.is_view)
+        self.assertEqual(self._object_type(connection, "untyped"), "view")
+        self.assertEqual(self._schema(connection, "untyped")["id"], "DECIMAL(38,0)")
+        self.assertEqual(connection.execute("SELECT count(*) FROM untyped").fetchone()[0], 3)
+
+    def test_empty_input_stays_table_built_from_manifest(self):
+        in_table = self._sliced_parquet_input(self.TYPED_MANIFEST, "empty", rows_count=0)
+        connection, result = self._load(in_table, "empty", as_views=True)
+
+        self.assertFalse(result.is_view)
+        self.assertEqual(self._object_type(connection, "empty"), "table")
+        self.assertEqual(self._schema(connection, "empty")["id"], "BIGINT")
+        self.assertEqual(connection.execute("SELECT count(*) FROM empty").fetchone()[0], 0)
+
+    def test_flag_off_keeps_copied_table(self):
+        in_table = self._sliced_parquet_input(self.TYPED_MANIFEST, "typed")
+        connection, result = self._load(in_table, "typed", as_views=False)
+
+        self.assertFalse(result.is_view)
+        self.assertEqual(self._object_type(connection, "typed"), "table")
+
+    def test_view_mode_matches_table_mode(self):
+        for manifest, name in ((self.TYPED_MANIFEST, "typed"), (self.UNTYPED_MANIFEST, "untyped")):
+            with self.subTest(name):
+                in_table = self._sliced_parquet_input(manifest, name)
+                table_conn, _ = self._load(in_table, name, as_views=False)
+                view_conn, _ = self._load(in_table, name, as_views=True)
+
+                self.assertEqual(self._schema(view_conn, name), self._schema(table_conn, name))
+                query = f"SELECT * FROM '{name}' ORDER BY ALL"
+                self.assertEqual(view_conn.execute(query).fetchall(), table_conn.execute(query).fetchall())
+
+    def test_view_is_readable_from_worker_thread_cursor(self):
+        """Scripts run on worker threads, each with its own cursor (query_orchestrator)."""
+        in_table = self._sliced_parquet_input(self.TYPED_MANIFEST, "typed")
+        connection, _ = self._load(in_table, "typed", as_views=True)
+        counts = []
+
+        def worker():
+            cursor = connection.cursor()
+            try:
+                counts.append(cursor.execute("SELECT count(*) FROM typed").fetchone()[0])
+            finally:
+                cursor.close()
+
+        thread = threading.Thread(target=worker)
+        thread.start()
+        thread.join()
+        self.assertEqual(counts, [3])
+
+    def test_switching_the_flag_replaces_an_object_left_by_an_earlier_run(self):
+        """A database carried over from an earlier run (in/files/.duck.db) may hold the input as the other type."""
+        in_table = self._sliced_parquet_input(self.TYPED_MANIFEST, "typed")
+        connection, _ = self._load(in_table, "typed", as_views=False)
+
+        _, result = self._load(in_table, "typed", as_views=True, connection=connection)
+        self.assertTrue(result.is_view)
+        self.assertEqual(self._object_type(connection, "typed"), "view")
+
+        _, result = self._load(in_table, "typed", as_views=False, connection=connection)
+        self.assertFalse(result.is_view)
+        self.assertEqual(self._object_type(connection, "typed"), "table")
+        self.assertEqual(connection.execute("SELECT count(*) FROM typed").fetchone()[0], 3)
+
+    def test_empty_input_replaces_a_view_left_by_an_earlier_run(self):
+        full = self._sliced_parquet_input(self.TYPED_MANIFEST, "typed")
+        connection, _ = self._load(full, "typed", as_views=True)
+
+        empty = self._sliced_parquet_input(self.TYPED_MANIFEST, "typed", rows_count=0)
+        _, result = self._load(empty, "typed", as_views=True, connection=connection)
+
+        self.assertFalse(result.is_view)
+        self.assertEqual(self._object_type(connection, "typed"), "table")
+        self.assertEqual(connection.execute("SELECT count(*) FROM typed").fetchone()[0], 0)
+
+    def test_object_left_by_an_earlier_run_is_found_in_any_case(self):
+        in_table = self._sliced_parquet_input(self.TYPED_MANIFEST, "typed")
+        connection = duckdb.connect()
+        self.addCleanup(connection.close)
+        connection.execute('CREATE TABLE "TYPED" AS SELECT 1 AS id')
+
+        _, result = self._load(in_table, "typed", as_views=True, connection=connection)
+
+        self.assertTrue(result.is_view)
+        self.assertEqual(self._object_type(connection, "typed"), "view")

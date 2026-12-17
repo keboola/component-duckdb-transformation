@@ -26,6 +26,10 @@ class Configuration(BaseModel):
     threads: int | None = Field(default=None, description="Number of threads (None for auto-detection)")
     max_memory_mb: int | None = Field(default=None, description="Memory limit in MB (None for auto-detection)")
     dtypes_infer: bool = False
+    parquet_inputs_as_views: bool = Field(
+        default=False,
+        description="Expose Parquet input tables as views over the files instead of copying them into tables",
+    )
     debug: bool = False
     syntax_check_on_startup: bool = Field(default=False)
     duckdb_version: str = LATEST_ALIAS
