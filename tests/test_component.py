@@ -235,3 +235,47 @@ class TestComponent(unittest.TestCase):
                 comp.run()
             profile = json.loads(profile_path.read_text())
             self.assertIn("CREATE TABLE result", profile["query_name"])
+
+    def test_single_script_profiling_with_variable_is_preserved(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir)
+            (data_dir / "in" / "tables").mkdir(parents=True)
+            (data_dir / "in" / "files").mkdir(parents=True)
+            (data_dir / "out" / "tables").mkdir(parents=True)
+            (data_dir / "out" / "files").mkdir(parents=True)
+            config = {
+                "parameters": {
+                    "blocks": [
+                        {
+                            "name": "Block 1",
+                            "codes": [
+                                {
+                                    "name": "Code 1",
+                                    "script": [
+                                        "SET enable_profiling = 'json'; "
+                                        "SET profiling_output = 'out/files/query.json'; "
+                                        "SET VARIABLE v = 42; "
+                                        "CREATE TABLE result AS SELECT getvariable('v') AS id",
+                                    ],
+                                }
+                            ],
+                        }
+                    ]
+                },
+                "storage": {
+                    "output": {
+                        "tables": [
+                            {
+                                "source": "result",
+                                "destination": "out.c-main.result",
+                            }
+                        ]
+                    }
+                },
+            }
+            (data_dir / "config.json").write_text(json.dumps(config))
+            with mock.patch.dict(os.environ, {"KBC_DATADIR": str(data_dir)}):
+                comp = Component()
+                comp.run()
+            profile = json.loads((data_dir / "out" / "files" / "query.json").read_text())
+            self.assertIn("CREATE TABLE result", profile["query_name"])
