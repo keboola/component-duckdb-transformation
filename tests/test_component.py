@@ -279,3 +279,47 @@ class TestComponent(unittest.TestCase):
                 comp.run()
             profile = json.loads((data_dir / "out" / "files" / "query.json").read_text())
             self.assertIn("CREATE TABLE result", profile["query_name"])
+
+    def test_set_variable_named_profiling_mode_with_temp_table_is_not_replayed(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir)
+            (data_dir / "in" / "tables").mkdir(parents=True)
+            (data_dir / "in" / "files").mkdir(parents=True)
+            (data_dir / "out" / "tables").mkdir(parents=True)
+            (data_dir / "out" / "files").mkdir(parents=True)
+            config = {
+                "parameters": {
+                    "blocks": [
+                        {
+                            "name": "Block 1",
+                            "codes": [
+                                {
+                                    "name": "Code 1",
+                                    "script": [
+                                        "CREATE TEMP TABLE t AS SELECT 1 AS x; "
+                                        "SET VARIABLE profiling_mode = (SELECT x FROM t); "
+                                        "CREATE TABLE result AS SELECT getvariable('profiling_mode') AS x",
+                                    ],
+                                }
+                            ],
+                        }
+                    ]
+                },
+                "storage": {
+                    "output": {
+                        "tables": [
+                            {
+                                "source": "result",
+                                "destination": "out.c-main.result",
+                            }
+                        ]
+                    }
+                },
+            }
+            (data_dir / "config.json").write_text(json.dumps(config))
+            with mock.patch.dict(os.environ, {"KBC_DATADIR": str(data_dir)}):
+                comp = Component()
+                comp.run()
+            output_csv = (data_dir / "out" / "tables" / "result").read_text().strip().splitlines()
+            self.assertEqual(output_csv, ['"x"', '"1"'])
+            self.assertEqual(comp._session_state.settings, {})

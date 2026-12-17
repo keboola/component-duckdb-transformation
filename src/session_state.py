@@ -29,7 +29,9 @@ PROFILING_SETTINGS = frozenset(
         "profiling_renderer_settings",
     }
 )
-_ENABLE_PROFILING_KEYWORDS = ("enable_profiling", "disable_profiling", "profiling_mode")
+_ENABLE_PROFILING_SETTINGS = frozenset({"enable_profiling", "profiling_mode"})
+_ENABLE_PROFILING_PRAGMAS = frozenset({"enable_profiling", "disable_profiling", "profiling_mode"})
+_SET_SCOPES = frozenset({"session", "local", "global"})
 
 
 def _quote_identifier(name: str) -> str:
@@ -40,8 +42,35 @@ def _quote_literal(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+def _is_enable_profiling_control(stmt_sql: str) -> bool:
+    """Return True only when `stmt_sql` directly targets a profiling control setting/pragma (never SET/RESET VARIABLE)."""
+    try:
+        tokens = sqlglot.tokenize(stmt_sql, read="duckdb")
+    except sqlglot.errors.TokenError:
+        return False
+    if len(tokens) < 2:
+        return False
+
+    first = tokens[0].text.lower()
+    if first in ("set", "reset"):
+        idx = 1
+        second = tokens[idx].text.lower()
+        if second == "variable":
+            return False
+        if second in _SET_SCOPES:
+            idx += 1
+            if idx >= len(tokens):
+                return False
+        target = tokens[idx].text.strip('"').lower()
+        return target in _ENABLE_PROFILING_SETTINGS
+    if first == "pragma":
+        target = tokens[1].text.strip('"').lower()
+        return target in _ENABLE_PROFILING_PRAGMAS
+    return False
+
+
 def _extract_enable_profiling_statements(query_sql: str) -> list[str]:
-    """Return statements in `query_sql` that can change `enable_profiling`."""
+    """Return statements in `query_sql` that directly change `enable_profiling`."""
     try:
         statements = sqlglot.parse(query_sql, read="duckdb")
     except sqlglot.errors.ParseError:
@@ -52,8 +81,7 @@ def _extract_enable_profiling_statements(query_sql: str) -> list[str]:
         if stmt is None or not isinstance(stmt, (exp.Set, exp.Pragma, exp.Command)):
             continue
         rendered = stmt.sql(dialect="duckdb")
-        lowered = rendered.lower()
-        if any(kw in lowered for kw in _ENABLE_PROFILING_KEYWORDS):
+        if _is_enable_profiling_control(rendered):
             result.append(rendered)
     return result
 
@@ -76,11 +104,8 @@ def _extract_enable_profiling_statements_from_tokens(query_sql: str) -> list[str
     result: list[str] = []
     for chunk in chunks:
         stripped = chunk.strip()
-        lowered = stripped.lower()
-        if stripped and any(kw in lowered for kw in _ENABLE_PROFILING_KEYWORDS):
-            first_word = lowered.split(None, 1)[0]
-            if first_word in ("set", "reset", "pragma"):
-                result.append(stripped)
+        if stripped and _is_enable_profiling_control(stripped):
+            result.append(stripped)
     return result
 
 
@@ -88,16 +113,13 @@ def _resolve_enable_profiling(
     connection: DuckDBPyConnection,
     previous_state: "SessionState | None",
     variables: tuple["Variable", ...],
-    query_sql: str | None,
+    profiling_stmts: list[str],
 ) -> str | None:
     """
     Determine the effective `enable_profiling` value after `query_sql` ran without triggering
     profile output on the user's destination.
     """
     previous_value = previous_state.settings.get("enable_profiling") if previous_state else None
-    if not query_sql:
-        return previous_value
-    profiling_stmts = _extract_enable_profiling_statements(query_sql)
     if not profiling_stmts:
         return previous_value
 
@@ -187,8 +209,9 @@ class SessionState:
         # If profiling may be active, switch to `no_output` BEFORE running any introspection queries.
         # `SET enable_profiling = 'no_output'` never publishes a profile and preserves every other
         # profiling setting (profiling_output, profiling_mode, etc.) across DuckDB 1.4.4, 1.5.2, and 2.0.0.
+        profiling_stmts = _extract_enable_profiling_statements(query_sql) if query_sql else []
         profiling_may_be_active = bool(previous_state and previous_state.settings.get("enable_profiling")) or bool(
-            query_sql and "profil" in query_sql.lower()
+            profiling_stmts
         )
         if profiling_may_be_active:
             cursor.execute("SET enable_profiling = 'no_output'")
@@ -217,7 +240,7 @@ class SessionState:
 
         if profiling_may_be_active:
             current_settings["enable_profiling"] = _resolve_enable_profiling(
-                connection, previous_state, variables_tuple, query_sql
+                connection, previous_state, variables_tuple, profiling_stmts
             )
 
         settings = {
