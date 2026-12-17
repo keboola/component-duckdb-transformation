@@ -8,6 +8,7 @@ from enum import StrEnum
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.tokens import TokenType
 
 from configuration import Block, Code
 
@@ -36,10 +37,31 @@ SESSION_STATEMENTS = (
 TABLE_KINDS = {"TABLE", "VIEW"}
 
 
+_DUCKDB_DIALECT = sqlglot.Dialect.get_or_raise("duckdb")
+
+
 @functools.lru_cache(maxsize=1024)
 def _parse_duckdb(sql: str) -> tuple[exp.Expression | None, ...]:
     """Parse once per statement; each SQLParser method reads the same AST."""
     return tuple(sqlglot.parse(sql, read="duckdb"))
+
+
+def _has_session_statement_token(sql: str) -> bool:
+    """Token-based fallback when sqlglot cannot parse a statement (e.g. PIVOT inside SET VARIABLE)."""
+    try:
+        tokens = _DUCKDB_DIALECT.tokenize(sql)
+    except Exception:
+        return False
+    at_statement_start = True
+    for token in tokens:
+        if token.token_type == TokenType.SEMICOLON:
+            at_statement_start = True
+            continue
+        if at_statement_start:
+            if token.text.upper() in ("SET", "RESET"):
+                return True
+            at_statement_start = False
+    return False
 
 
 class SQLParser:
@@ -88,6 +110,23 @@ class SQLParser:
             if is_catalog_change and str(statement.args.get("kind")).upper() not in TABLE_KINDS:
                 return True
         return False
+
+    def is_session_statement(self, sql: str) -> bool:
+        """
+        True for `SET`, `SET VARIABLE` and `RESET`: they change connection-scoped state that
+        later statements rely on but never reference as a table.
+        """
+        try:
+            parsed = _parse_duckdb(sql)
+        except Exception as e:
+            self.logger.debug(f"Falling back to token check for unparseable statement: {e}")
+            return _has_session_statement_token(sql)
+        return any(
+            isinstance(statement, exp.Set)
+            or (isinstance(statement, exp.Command) and str(statement.this).upper() == "RESET")
+            for statement in parsed
+            if statement is not None
+        )
 
     def extract_dependencies_and_outputs(self, sql: str) -> tuple[set[str], set[str]]:
         """

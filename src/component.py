@@ -19,6 +19,7 @@ from actions.lineage_visualization import LineageVisualizationAction
 from configuration import Configuration
 from in_tables_creator import FileType, LocalTableCreator
 from query_orchestrator import BlockOrchestrator
+from session_state import SessionState
 from validators import SQLValidator
 
 
@@ -32,6 +33,7 @@ class Component(ComponentBase):
         self._connection = duckdb_client.init_connection(
             self.params.threads, self.params.max_memory_mb, self._db_out_path
         )
+        self._session_state = SessionState()
 
     def run(self):
         original_cwd = os.getcwd()
@@ -88,6 +90,7 @@ class Component(ComponentBase):
         orchestrator = BlockOrchestrator(connection=self._connection, max_workers=self.params.threads)
         orchestrator.add_queries_from_blocks(self.params.blocks)
         orchestrator.execute()
+        self._session_state = orchestrator.session_state
         logging.debug(f"All queries processed in {time.time() - start_time:.2f} seconds")
 
     @sync_action("syntax_check")
@@ -155,28 +158,35 @@ class Component(ComponentBase):
     def _export_tables(self):
         """Export tables to KBC output with timing."""
         start_time = time.time()
-        for table in self.configuration.tables_output_mapping:
-            try:
-                # Get table schema
-                table_meta = self._connection.execute(f"DESCRIBE TABLE '{table.source}';").fetchall()
-                schema = {c[0]: ColumnDefinition(data_types=self.duckdb_type_to_base_type(c[1])) for c in table_meta}
-                # Create output table definition
-                out_table = self.create_out_table_definition(
-                    name=table.source,
-                    schema=schema,
-                    primary_key=table.primary_key,
-                    incremental=table.incremental,
-                    destination=table.destination,
-                    has_header=True,
-                )
-                # Export table to CSV
-                self._connection.execute(
-                    f"COPY '{table.source}' TO '{out_table.full_path}' (HEADER, DELIMITER ',', FORCE_QUOTE *)"
-                )
-                # Write manifest
-                self.write_manifest(out_table)
-            except Exception as e:
-                raise UserException(f"Error exporting table {table.source}: {e}")
+        cursor = self._connection.cursor()
+        try:
+            self._session_state.apply(cursor)
+            for table in self.configuration.tables_output_mapping:
+                try:
+                    # Get table schema
+                    table_meta = cursor.execute(f"DESCRIBE TABLE '{table.source}';").fetchall()
+                    schema = {
+                        c[0]: ColumnDefinition(data_types=self.duckdb_type_to_base_type(c[1])) for c in table_meta
+                    }
+                    # Create output table definition
+                    out_table = self.create_out_table_definition(
+                        name=table.source,
+                        schema=schema,
+                        primary_key=table.primary_key,
+                        incremental=table.incremental,
+                        destination=table.destination,
+                        has_header=True,
+                    )
+                    # Export table to CSV
+                    cursor.execute(
+                        f"COPY '{table.source}' TO '{out_table.full_path}' (HEADER, DELIMITER ',', FORCE_QUOTE *)"
+                    )
+                    # Write manifest
+                    self.write_manifest(out_table)
+                except Exception as e:
+                    raise UserException(f"Error exporting table {table.source}: {e}")
+        finally:
+            cursor.close()
         logging.debug(f"Output tables exported in {time.time() - start_time:.2f} seconds")
 
     def _export_files(self):
