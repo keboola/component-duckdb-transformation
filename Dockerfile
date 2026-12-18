@@ -26,14 +26,16 @@ FROM base AS test
 
 ARG VENV_BASE=/code/.venvs
 
-# Extend the primary venv with dev tools (pytest, ruff, ty, pre-commit)
-RUN UV_PROJECT_ENVIRONMENT=$VENV_BASE/duckdb-1.5.2 \
-    uv sync --frozen
+# Extend every DuckDB venv with dev tools (pytest, ruff, ty, pre-commit), so tests run on each version
+RUN for venv in $VENV_BASE/duckdb-*; do \
+        UV_PROJECT_ENVIRONMENT=$venv \
+        uv sync --frozen --no-default-groups --group dev --group "${venv##*/}" || exit 1; \
+    done
 
 COPY scripts/ scripts/
 COPY tests/ tests/
 
-CMD ["uv", "run", "python", "-m", "pytest", "tests/", "--tb=short", "-q"]
+CMD ["sh", "scripts/build_n_test.sh"]
 
 
 # ── production ────────────────────────────────────────────────────────────────

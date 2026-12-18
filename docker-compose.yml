@@ -8,13 +8,11 @@ services:
     environment:
       - KBC_DATADIR=./data
   test:
-    # Use to run flake8 and unittests checks
-    build: .
-    volumes:
-      - ./:/code
-      - ./data:/data
-    environment:
-      - KBC_DATADIR=./data
+    # Lint and tests on every DuckDB version. Runs the built test image without mounting the code,
+    # because a mount over /code would hide the DuckDB venvs in /code/.venvs.
+    build:
+      context: .
+      target: test
     command:
       - /bin/sh
       - /code/scripts/build_n_test.sh
